@@ -7,15 +7,15 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from nexus.generator import generate
-from nexus.routing import astar, dijkstra, bidirectional, pareto_routes, nearest_targets
-from nexus.model import PROFILES
-from nexus.flow import MCMF
-from nexus.infra import knapsack_dp, knapsack_bb
-from nexus.model import Edge, Graph, RISKSCALE
-from nexus.engine import Engine
-from nexus.meta import Config
-from nexus.stats import Stats
+from chronos.generator import generate
+from chronos.routing import astar, dijkstra, bidirectional, pareto_routes, nearest_targets
+from chronos.model import PROFILES
+from chronos.flow import MCMF
+from chronos.infra import knapsack_dp, knapsack_bb
+from chronos.model import Edge, Graph, RISKSCALE
+from chronos.engine import Engine
+from chronos.meta import Config
+from chronos.stats import Stats
 
 
 class TestRouting(unittest.TestCase):
@@ -96,7 +96,7 @@ class TestRouting(unittest.TestCase):
 
 class TestFlow(unittest.TestCase):
     def test_shipments_respect_supply_and_bottleneck(self):
-        from nexus.flow import allocate
+        from chronos.flow import allocate
         gal = generate(300, 1500, 10, seed=12)
         for r in range(7):
             for sp, dst, res, amt, dl in allocate(gal.graph, gal.planets, r, 30, 6, PROFILES["cargo"], Stats(),

@@ -14,15 +14,15 @@ import statistics as st_
 import time
 import tracemalloc
 
-from nexus.generator import generate, SIZES
-from nexus.engine import Engine
-from nexus.meta import Config
-from nexus.model import PROFILES, NR, Graph, Edge
-from nexus.routing import astar, dijkstra, bidirectional, pareto_routes
-from nexus.flow import allocate
-from nexus.infra import select_infrastructure, knapsack_bb, knapsack_dp
-from nexus.memory import peak_memory_mb
-from nexus.stats import Stats
+from chronos.generator import generate, SIZES
+from chronos.engine import Engine
+from chronos.meta import Config
+from chronos.model import PROFILES, NR, Graph, Edge
+from chronos.routing import astar, dijkstra, bidirectional, pareto_routes
+from chronos.flow import allocate
+from chronos.infra import select_infrastructure, knapsack_bb, knapsack_dp
+from chronos.memory import peak_memory_mb
+from chronos.stats import Stats
 
 OUT = "results"
 QUICK = False

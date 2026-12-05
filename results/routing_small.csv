@@ -1,0 +1,5 @@
+algorithm,avg_nodes_expanded,avg_ms,avg_cost,optimal
+Dijkstra,48.02,0.6783940002787858,76.99108812704294,yes
+Bidirectional Dijkstra,30.79,0.6966410006862134,76.99108812704294,yes
+A*,15.54,0.17963999998755753,76.99108812704294,yes
+Pareto (eps-bounded),226.9,6.344850000459701,5.6 routes/query,-

@@ -6,10 +6,10 @@ import os
 import time
 import tracemalloc
 
-from nexus.generator import generate, SIZES
-from nexus.engine import Engine
-from nexus.meta import Config
-from nexus.memory import peak_memory_mb
+from chronos.generator import generate, SIZES
+from chronos.engine import Engine
+from chronos.meta import Config
+from chronos.memory import peak_memory_mb
 
 
 def print_report(r):
