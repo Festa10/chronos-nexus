@@ -7,6 +7,7 @@ RES_IMPORTANCE = [5.0, 5.0, 3.0, 3.0, 6.0, 1.0, 1.0]
 RISKSCALE = 100.0                            # converts probabilities to cost units
 TPD = 0.15                                   # hours per unit of euclidean distance
 FUEL_PRICE = 0.5
+REFUEL_H = 2.0                               # hours lost per refuelling stop
 
 # Multi-objective weights  (w_dist, w_fuel, w_time, w_risk)
 PROFILES = {
@@ -83,6 +84,7 @@ class Graph:
         self.xs, self.ys, self.adj = [], [], []
         self.n_edges = 0
         self._h = {}
+        self.alt = {}                        # profile -> list of landmark distance arrays (ALT)
 
     def add_node(self, x, y):
         self.xs.append(x)
@@ -94,12 +96,17 @@ class Graph:
         self.adj[u][v] = e
         self.adj[v][u] = e
         self.n_edges += 1
-        self._h.clear()                      # new edge may lower the A* ratio
+        if self._h and e.d0 > 0:             # O(#profiles) incremental update instead of an O(m) rescan
+            for w in self._h:
+                r = (w[0] * e.dist + w[1] * e.fuel + w[2] * e.etime
+                     + w[3] * RISKSCALE * (e.risk + 1.0 - e.rel)) / e.d0
+                if r < self._h[w]:
+                    self._h[w] = r
 
     def hmin(self, w):
         """h = min_e cost(e)/euclid(e).  Then h*euclid(a,b) <= cost(any a-b path)
         (triangle inequality) -> admissible AND consistent A* heuristic.
-        Events only make edges worse / remove them, so the cache stays valid."""
+        Events only make edges worse / remove them, so the cache stays valid; new edges update it in O(1)."""
         h = self._h.get(w)
         if h is None:
             h = float("inf")
@@ -115,3 +122,48 @@ class Graph:
                 h = 0.0
             self._h[w] = h
         return h
+
+
+    # ------------------------------------------------------------------ ALT
+    def dist_from(self, src, w):
+        """Full single-source Dijkstra (list of distances, inf = unreachable)."""
+        import heapq
+        INF = float("inf")
+        n = len(self.xs)
+        d = [INF] * n
+        d[src] = 0.0
+        pq = [(0.0, src)]
+        w0, w1, w2, w3 = w
+        while pq:
+            c, u = heapq.heappop(pq)
+            if c > d[u]:
+                continue
+            for v, e in self.adj[u].items():
+                if e.avail:
+                    nc = c + w0 * e.dist + w1 * e.fuel + w2 * e.etime + w3 * RISKSCALE * (e.risk + 1.0 - e.rel)
+                    if nc < d[v]:
+                        d[v] = nc
+                        heapq.heappush(pq, (nc, v))
+        return d
+
+    def build_alt(self, w, k=8, seed=0):
+        """ALT preprocessing: k landmarks chosen by farthest-first traversal.
+        Lower bound  h(v) = max_L |d(L,t) - d(L,v)|  (triangle inequality, symmetric costs).
+        Events only remove edges / raise costs => distances only grow => the bound stays admissible
+        and consistent. Edges ADDED later (new colonies) can in principle invalidate it slightly."""
+        import random
+        INF = float("inf")
+        n = len(self.xs)
+        rng = random.Random(seed)
+        first = self.dist_from(rng.randrange(n), w)
+        cur = max(range(n), key=lambda i: first[i] if first[i] < INF else -1)
+        marks, mind = [], [INF] * n
+        for _ in range(k):
+            d = self.dist_from(cur, w)
+            marks.append(d)
+            for i in range(n):
+                if d[i] < mind[i]:
+                    mind[i] = d[i]
+            cur = max(range(n), key=lambda i: mind[i] if mind[i] < INF else -1)
+        self.alt[w] = marks
+        return len(marks)

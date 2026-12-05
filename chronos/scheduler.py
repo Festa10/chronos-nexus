@@ -39,8 +39,11 @@ class CraftGrid:
 
 
 class Sched:
-    def __init__(self, g, crafts, st, cfg, rng, horizon):
+    def __init__(self, g, crafts, st, cfg, rng, horizon, stations=frozenset()):
         self.g, self.st, self.cfg, self.rng, self.horizon = g, st, cfg, rng, horizon
+        self.stations = stations                 # nodes where a craft can refuel
+        self.traces = {"sa": [], "ga": []}       # convergence curves (time, iteration, value)
+        self.record = True                       # engine switches it off after the main planning phase
         self.C = {c.id: c for c in crafts}
         self.M, self.route, self.cands, self.owner = {}, {}, {}, {}
         self.seq = {c.id: [] for c in crafts}
@@ -66,13 +69,26 @@ class Sched:
         if r is not None and self.cfg.pareto and m.priority >= 9 and self.npareto < self.cfg.pareto_max:
             self.npareto += 1
             r = pick_route(pareto_routes(self.g, m.o, m.d, w, ref=r, st=self.st), 0.8 * (m.deadline - m.release))
+        if r is not None:
+            r.maxleg = self.max_leg(r)
         self.rcache[key] = r
         return r
 
     npareto = 0
 
+    def max_leg(self, r):
+        """Largest fuel need between two refuelling points (origin and station nodes)."""
+        acc = mx = 0.0
+        for i, e in enumerate(r.edges):
+            acc += e.fuel
+            if acc > mx:
+                mx = acc
+            if r.path[i + 1] in self.stations:
+                acc = 0.0
+        return mx
+
     def find_cands(self, m, r):
-        ok = lambda c: c.alive and (m.need is None or m.need in c.caps) and c.fuel_cap >= r.fuel
+        ok = lambda c: c.alive and (m.need is None or m.need in c.caps) and c.fuel_cap >= r.maxleg
         return self.grid.near(self.g.xs[m.o], self.g.ys[m.o], self.cfg.K, ok)
 
     def add_index(self, mid, r):
@@ -110,7 +126,8 @@ class Sched:
             t = m.release
         start = t
         trips = math.ceil(m.amount / c.cap)
-        t += r.ptime / c.speed * (2 * trips - 1)
+        stops = max(0, math.ceil(r.fuel / c.fuel_cap) - 1)          # refuelling stops per leg
+        t += (r.ptime / c.speed + REFUEL_H * stops) * (2 * trips - 1)
         late = t - m.deadline
         tm = 1.0 if late <= 0 else max(0.0, 1 - late / max(12.0, .3 * m.deadline))
         pf = r.psucc * c.rel
@@ -162,7 +179,7 @@ class Sched:
 
     def positions(self, seq, m):
         n = len(seq)
-        if n <= 4:
+        if n <= 4 or not self.cfg.edf:                  # edf=False -> try EVERY position (ablation)
             return range(n + 1)
         p = n
         for i, x in enumerate(seq):
@@ -213,9 +230,13 @@ class Sched:
         T0 = .05 * sum(M[i].val for i in mids) / len(mids)
         T, it, touched = T0, 0, set()
         snap = ({k: list(v) for k, v in self.seq.items()}, dict(self.owner), dict(self.cval))
-        start_total = sum(self.cval.values())
+        start_total = val_now = sum(self.cval.values())
+        tr = self.traces["sa"] if self.record else []
+        tr.append((0.0, 0, start_total))
         while it < max_iters:
             if it % 128 == 0:
+                if it % 1024 == 0 and it:
+                    tr.append((time.perf_counter() - t0, it, val_now))
                 frac = (time.perf_counter() - t0) / time_limit
                 if frac >= 1:
                     break
@@ -247,6 +268,7 @@ class Sched:
                     self.seq[cid], self.cval[cid] = sq, vals[cid]
                     touched.add(cid)
                 self.owner[mid] = new
+                val_now += delta
         self.st.sa_iters += it
         for cid in touched:
             self.recompute(cid)
@@ -254,7 +276,98 @@ class Sched:
             self.seq, self.owner, self.cval = snap
             for cid in touched:
                 self.recompute(cid)
+        tr.append((time.perf_counter() - t0, it, self.total_value()))
         return it
+
+    # ------------------------------------------------------ genetic algorithm
+    def genetic(self, mids, time_limit, pop=24, max_gens=10 ** 9, mut=.03):
+        """GA over assignments. Chromosome: mission -> (craft | None, sort-key); a craft executes
+        its missions ordered by key. Operators: craft-based crossover, tournament(3), 1-3 gene mutation,
+        elitism(2). Fitness is MEMOISED per (craft, sequence): children inherit most crafts
+        unchanged from a parent, so only the changed crafts are re-simulated. The initial population
+        contains the greedy solution => the GA can never return something worse."""
+        rng = self.rng
+        mids = [i for i in mids if self.cands.get(i)]
+        if not mids or time_limit <= 0:
+            return 0
+        base = {}
+        for cid, seq in self.seq.items():
+            for k, mid in enumerate(seq):
+                base[mid] = (cid, float(k))
+        for mid in mids:
+            base.setdefault(mid, (None, rng.random() * 3))
+        memo, perf, t0 = {}, time.perf_counter, time.perf_counter()
+        keymax = max(5.0, max((len(s) for s in self.seq.values()), default=1) + 2.0)
+
+        def groups(ch):
+            gr = {}
+            for mid, (cid, key) in ch.items():
+                if cid is not None:
+                    gr.setdefault(cid, []).append((key, mid))
+            return {cid: tuple(m for _, m in sorted(lst)) for cid, lst in gr.items()}
+
+        def fit(ch):
+            tot = 0.0
+            for cid, seq in groups(ch).items():
+                k = (cid, seq)
+                v = memo.get(k)
+                if v is None:
+                    v = self.seq_value(self.C[cid], seq)
+                    memo[k] = v
+                    self.st.cands += 1
+                tot += v
+            return tot
+
+        def mutate(ch):
+            ch = dict(ch)
+            for _ in range(rng.randint(1, 3)):                     # small, local mutations
+                mid = rng.choice(mids)
+                cl = self.cands[mid]
+                k = rng.randrange(len(cl) + 1)
+                ch[mid] = (cl[k] if k < len(cl) else None, rng.random() * keymax)
+            return ch
+
+        popu = [base] + [mutate(base) for _ in range(pop - 1)]
+        fits = [fit(c) for c in popu]
+        start = fits[0]
+        tr = self.traces["ga"] if self.record else []
+        tr.append((0.0, 0, start))
+        gen = 0
+        while gen < max_gens and perf() - t0 < time_limit:
+            gen += 1
+            order = sorted(range(pop), key=lambda i: -fits[i])
+            newp, newf = [popu[order[0]], popu[order[1]]], [fits[order[0]], fits[order[1]]]   # elitism
+            while len(newp) < pop:
+                a = max(rng.sample(range(pop), 3), key=lambda i: fits[i])
+                b = max(rng.sample(range(pop), 3), key=lambda i: fits[i])
+                # craft-based crossover: child = parent A, but for a random ~30% of crafts the
+                # assignment+order of parent B is inherited (keeps whole sequences intact)
+                pa, pb = popu[a], popu[b]
+                sub = {cid for cid in self.seq if rng.random() < .3}
+                child = dict(pa)
+                for m, gene in pb.items():
+                    if gene[0] in sub:
+                        child[m] = gene
+                child = mutate(child)
+                newp.append(child)
+                newf.append(fit(child))
+            popu, fits = newp, newf
+            if len(memo) > 300000:
+                memo.clear()
+            tr.append((perf() - t0, gen, max(fits)))
+        self.st.sa_iters += gen * pop                       # generations*population = states
+        best = max(range(pop), key=lambda i: fits[i])
+        if fits[best] > start + 1e-9:
+            gr = groups(popu[best])
+            for cid in self.seq:
+                self.seq[cid] = list(gr.get(cid, ()))
+            self.owner = {m: None for m in self.owner}
+            for cid, seq in self.seq.items():
+                for mid in seq:
+                    self.owner[mid] = cid
+            for cid in self.seq:
+                self.recompute(cid)
+        return gen
 
     # ------------------------------------------------------------- repair
     def repair_craft(self, cid):
@@ -307,7 +420,7 @@ class Sched:
 
     def _feasible(self, cid, m, r):
         c = self.C[cid]
-        return c.alive and c.fuel_cap >= r.fuel and (m.need is None or m.need in c.caps)
+        return c.alive and c.fuel_cap >= r.maxleg and (m.need is None or m.need in c.caps)
 
     def commit(self, T, cids, blocked=(), destroyed=None):
         """Freeze every mission that STARTED before T on the given crafts and realise its outcome
@@ -329,7 +442,8 @@ class Sched:
                 r = self.route[mid]
                 trips = math.ceil(m.amount / c.cap)
                 legs = 2 * trips - 1
-                act = max(.5 * r.time, rng.gauss(r.time, math.sqrt(r.tvar))) / c.speed * legs
+                stops = max(0, math.ceil(r.fuel / c.fuel_cap) - 1)
+                act = (max(.5 * r.time, rng.gauss(r.time, math.sqrt(r.tvar))) / c.speed + REFUEL_H * stops) * legs
                 end_act = start + act
                 late = end_act - m.deadline
                 tm_r = 1.0 if late <= 0 else max(0.0, 1 - late / max(12.0, .3 * m.deadline))
@@ -345,7 +459,7 @@ class Sched:
                     status = "done" if ok else "failed"
                 m.status = status
                 out.append((mid, cid, start, end_act, ok, m.val * tm_r if ok else 0.0, fuel, dist, cost, pf,
-                            status, late > 0))
+                            status, late > 0, m.val * tm_r * pf))        # [12] = expected value (no noise)
                 self.drop_index(mid)
                 self.owner[mid] = None
             if k:

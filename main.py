@@ -9,15 +9,7 @@ import tracemalloc
 from nexus.generator import generate, SIZES
 from nexus.engine import Engine
 from nexus.meta import Config
-
-
-def peak_rss_mb():
-    try:
-        import resource, sys
-        v = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-        return v / (1024 * 1024) if sys.platform == "darwin" else v / 1024
-    except ImportError:
-        return None
+from nexus.memory import peak_memory_mb
 
 
 def print_report(r):
@@ -41,7 +33,9 @@ def print_report(r):
     print(f"Value realised / offered      : {f('realised_value')} / {f('offered_value')}")
     print(f"Total distance / fuel / cost  : {f('distance')} / {f('fuel')} / {f('transport_cost')}")
     print(f"Expected failures (risk)      : {f('expected_failures')}")
-    print(f"Scheduling value  greedy -> +SA -> +repair : {f('v_greedy')} -> {f('v_sa')} -> {f('v_final')}")
+    print(f"Scheduling value greedy -> +GA -> +SA -> +repair : {f('v_greedy')} -> {f('v_ga')} -> {f('v_sa')} -> {f('v_final')}")
+    print(f"Deferred (time guard) / blocked by route capacity : {r['deferred']} / {r['cap_blocked']}")
+    print(f"Edge-capacity audit           : {r['edge_overloaded']} of {r['edges_used']} used edges over capacity, max utilisation {r['edge_max_util']*100:.0f}%")
     i = r["infra"]
     print("\n-- INFRASTRUCTURE --")
     print(f"Built {i['n']} facilities (cost {i['cost']:.0f}), value {i['value']:.1f}, "
@@ -53,7 +47,11 @@ def print_report(r):
     print(f"States explored / naive est.  : {r['states']:,.0f} / {r['naive_states']:,.0f}")
     print(f"Search-space reduction        : {r['reduction_pct']:.2f}%")
     print(f"Dynamic events handled        : {r['events']}   avg re-plan {r['avg_replan_ms']:.2f} ms")
-    print(f"Total execution time          : {r['total_time']:.2f} s   phases: " +
+    print("\n-- RE-PLANNING PER EVENT TYPE --")
+    print(f"{'event':20s}{'count':>6s}{'avg ms':>10s}{'max ms':>10s}{'avg affected':>14s}")
+    for k, v in r["event_table"].items():
+        print(f"{k:20s}{v['count']:6d}{v['avg_ms']:10.2f}{v['max_ms']:10.2f}{v['avg_affected']:14.1f}")
+    print(f"\nTotal execution time          : {r['total_time']:.2f} s   phases: " +
           ", ".join(f"{k}={v:.2f}s" for k, v in r['phase_time'].items() if k != 'total'))
 
 
@@ -66,6 +64,7 @@ def main():
     ap.add_argument("--out", default="output")
     ap.add_argument("--trace-mem", action="store_true", help="accurate peak memory (tracemalloc, slower)")
     ap.add_argument("--no-sa", action="store_true")
+    ap.add_argument("--no-ga", action="store_true")
     ap.add_argument("--dijkstra", action="store_true")
     ap.add_argument("--full-replan", action="store_true", help="naive baseline")
     a = ap.parse_args()
@@ -76,15 +75,15 @@ def main():
     t = time.perf_counter()
     gal = generate(n, m, nm, seed=a.seed)
     print(f"generated in {time.perf_counter()-t:.2f}s")
-    cfg = Config(sa=not a.no_sa, astar=not a.dijkstra, incremental=not a.full_replan)
+    cfg = Config(sa=not a.no_sa, ga=not a.no_ga, astar=not a.dijkstra, incremental=not a.full_replan)
     eng = Engine(gal, cfg, budget=a.budget, seed=a.seed)
     rep = eng.run()
     print_report(rep)
     if a.trace_mem:
         print(f"Peak memory (tracemalloc)     : {tracemalloc.get_traced_memory()[1]/1e6:.1f} MB")
     else:
-        pm = peak_rss_mb()
-        print("Peak memory (RSS)             : " + (f"{pm:.1f} MB" if pm else "n/a on this OS, use --trace-mem"))
+        pm = peak_memory_mb()
+        print("Peak memory (process)         : " + (f"{pm:.1f} MB" if pm else "n/a, use --trace-mem"))
     os.makedirs(a.out, exist_ok=True)
     with open(os.path.join(a.out, "plan.json"), "w") as fh:
         json.dump(eng.plan_dict(), fh)

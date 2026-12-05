@@ -9,7 +9,7 @@ INF = float("inf")
 
 class Route:
     __slots__ = ("path", "edges", "cost", "time", "tvar", "ptime", "fuel", "dist",
-                 "psucc", "rterm", "keys")
+                 "psucc", "rterm", "keys", "maxleg")
 
     def __init__(self, path, edges, w):
         self.path, self.edges = path, edges
@@ -28,6 +28,7 @@ class Route:
         self.rterm, self.psucc = rt, ps
         self.ptime = t + math.sqrt(tv)                # planning time = mean + 1 sigma
         self.keys = [(a, b) if a < b else (b, a) for a, b in zip(path, path[1:])]
+        self.maxleg = f                              # refined by the scheduler (refuel stations)
 
 
 def _build(prev, s, t, w):
@@ -50,10 +51,26 @@ def search(g, s, t, w, use_h, st=None):
     h = g.hmin(w) if use_h else 0.0
     tx, ty = xs[t], ys[t]
     w0, w1, w2, w3 = w
+    marks = g.alt.get(w) if use_h else None
+    if marks:                                   # ALT: only landmarks that reach the target
+        marks = [(d, d[t]) for d in marks if len(d) > t and d[t] < INF]
+    nmax = len(marks[0][0]) if marks else 0
+
+    def hh(v):
+        e = h * math.hypot(xs[v] - tx, ys[v] - ty)
+        if marks and v < nmax:
+            for d, dt in marks:
+                dv = d[v]
+                if dv < INF:
+                    x = dv - dt if dv > dt else dt - dv
+                    if x > e:
+                        e = x
+        return e
+
     best = {s: 0.0}
     prev = {}
     closed = set()
-    pq = [(h * math.hypot(xs[s] - tx, ys[s] - ty), 0.0, s)]
+    pq = [(hh(s), 0.0, s)]
     while pq:
         _, gc, u = heapq.heappop(pq)
         if u in closed:
@@ -68,12 +85,60 @@ def search(g, s, t, w, use_h, st=None):
             if ng < best.get(v, INF):
                 best[v] = ng
                 prev[v] = (u, e)
-                heapq.heappush(pq, (ng + h * math.hypot(xs[v] - tx, ys[v] - ty), ng, v))
+                heapq.heappush(pq, (ng + hh(v), ng, v))
     if st is not None:
         st.nodes += len(closed)
     if t not in closed:
         return None
     return _build(prev, s, t, w)
+
+
+def bidirectional(g, s, t, w, st=None):
+    """Bidirectional Dijkstra (valid because the graph is undirected & costs symmetric).
+    Alternates on the smaller frontier, stops when top_f + top_b >= best meeting cost mu."""
+    if s == t:
+        return Route([s], [], w)
+    adj = g.adj
+    w0, w1, w2, w3 = w
+    dist = ({s: 0.0}, {t: 0.0})
+    prev = ({}, {})
+    pq = ([(0.0, s)], [(0.0, t)])
+    done = (set(), set())
+    mu, meet = INF, None
+    while pq[0] and pq[1]:
+        if pq[0][0][0] + pq[1][0][0] >= mu:
+            break
+        side = 0 if len(pq[0]) <= len(pq[1]) else 1
+        d, u = heapq.heappop(pq[side])
+        if u in done[side]:
+            continue
+        done[side].add(u)
+        for v, e in adj[u].items():
+            if not e.avail:
+                continue
+            nd = d + w0 * e.dist + w1 * e.fuel + w2 * e.etime + w3 * RISKSCALE * (e.risk + 1.0 - e.rel)
+            if nd < dist[side].get(v, INF):
+                dist[side][v] = nd
+                prev[side][v] = (u, e)
+                heapq.heappush(pq[side], (nd, v))
+            if v in dist[1 - side]:
+                tot = nd + dist[1 - side][v]
+                if tot < mu:
+                    mu, meet = tot, v
+    if st is not None:
+        st.nodes += len(done[0]) + len(done[1])
+    if meet is None:
+        return None
+    path, edges, v = [meet], [], meet
+    while v != s:                                   # forward half: meet -> s
+        u, e = prev[0][v]
+        path.append(u); edges.append(e); v = u
+    path.reverse(); edges.reverse()
+    v = meet
+    while v != t:                                   # backward half: meet -> t
+        u, e = prev[1][v]
+        path.append(u); edges.append(e); v = u
+    return Route(path, edges, w)
 
 
 def astar(g, s, t, w, st=None):
@@ -84,54 +149,32 @@ def dijkstra(g, s, t, w, st=None):
     return search(g, s, t, w, False, st)
 
 
-
-def nearest_targets(g, src, is_target, k, w, st=None, limit=4000, with_capacity=False):
-    """Dijkstra from src that stops once k target nodes were settled.
-    Optionally returns the bottleneck capacity along each selected path.
-    """
+def nearest_targets(g, src, is_target, k, w, st=None, limit=4000):
+    """Dijkstra from src that stops once k target nodes were settled (search-space
+    reduction for the transportation problem). Returns (node, cost, bottleneck_capacity)."""
     adj = g.adj
     w0, w1, w2, w3 = w
-
     best = {src: 0.0}
-    bottleneck = {src: float("inf")}
-
+    bn = {src: INF}                                 # bottleneck capacity along the tree path
     pq = [(0.0, src)]
     done, out = set(), []
-
     while pq and len(out) < k and len(done) < limit:
         c, u = heapq.heappop(pq)
-
         if u in done:
             continue
-
         done.add(u)
-
         if u != src and is_target(u):
-            if with_capacity:
-                out.append((u, c, bottleneck[u]))
-            else:
-                out.append((u, c))
-
+            out.append((u, c, bn[u]))
         for v, e in adj[u].items():
             if e.avail and v not in done:
-                nc = (
-                    c
-                    + w0 * e.dist
-                    + w1 * e.fuel
-                    + w2 * e.etime
-                    + w3 * RISKSCALE * (e.risk + 1.0 - e.rel)
-                )
-
+                nc = c + w0 * e.dist + w1 * e.fuel + w2 * e.etime + w3 * RISKSCALE * (e.risk + 1.0 - e.rel)
                 if nc < best.get(v, INF):
                     best[v] = nc
-                    bottleneck[v] = min(bottleneck[u], e.cap)
+                    bn[v] = min(bn[u], e.cap)
                     heapq.heappush(pq, (nc, v))
-
     if st is not None:
         st.nodes += len(done)
-
     return out
-
 
 
 def pareto_routes(g, s, t, w, ref=None, beam=5, slack=1.5, maxpops=4000, st=None):

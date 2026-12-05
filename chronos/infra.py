@@ -48,6 +48,49 @@ def knapsack_dp(weights, values, units):
     return dp[units], chosen[::-1], cells
 
 
+def knapsack_bb(items, budget, node_limit=3_000_000):
+    """Exact Branch & Bound. items = [(ratio, value, cost, obj)] sorted by ratio desc.
+    Bound = fractional (LP) relaxation of the remaining items; prune if val + bound <= incumbent.
+    Incumbent starts from the greedy solution. Returns (best_value, chosen_items, nodes, proven_optimal)."""
+    n = len(items)
+    vals = [it[1] for it in items]
+    costs = [it[2] for it in items]
+    best, best_set, left = 0.0, [], budget
+    for i in range(n):                                # greedy incumbent
+        if costs[i] <= left:
+            best += vals[i]
+            best_set.append(i)
+            left -= costs[i]
+    nodes = 0
+    stack = [(0, budget, 0.0, ())]
+    exact = True
+    while stack:
+        i, left, val, chosen = stack.pop()
+        nodes += 1
+        if nodes > node_limit:
+            exact = False
+            break
+        if val > best:
+            best, best_set = val, list(chosen)
+        if i >= n:
+            continue
+        ub, r, j = val, left, i                       # fractional bound over items i..n-1
+        while j < n:
+            if costs[j] <= r:
+                ub += vals[j]
+                r -= costs[j]
+            else:
+                ub += vals[j] * r / costs[j]
+                break
+            j += 1
+        if ub <= best + 1e-12:
+            continue
+        stack.append((i + 1, left, val, chosen))                      # skip item i  (explored last)
+        if costs[i] <= left:
+            stack.append((i + 1, left - costs[i], val + vals[i], chosen + (i,)))   # take (explored first)
+    return best, [items[i] for i in best_set], nodes, exact
+
+
 def select_infrastructure(facs, budget, horizon_days, cfg, st):
     items = []
     for f in facs:
@@ -60,6 +103,7 @@ def select_infrastructure(facs, budget, horizon_days, cfg, st):
     N = len(items)
     ub = fractional_bound(items, budget)
     st.dp_naive += N * int(budget)
+    bb_nodes, bb_exact = 0, None
     if cfg.knap == "greedy" or N == 0:
         chosen, left, kept = [], budget, N
         for _, v, c, f in items:
@@ -67,6 +111,10 @@ def select_infrastructure(facs, budget, horizon_days, cfg, st):
                 chosen.append(f)
                 left -= c
         cells = 0
+    elif cfg.knap == "bb" or (cfg.knap == "auto" and N <= cfg.bb_max_items):
+        _, sel, bb_nodes, bb_exact = knapsack_bb(items, budget)
+        chosen, kept, cells = [x[3] for x in sel], N, 0
+        st.dp_cells += bb_nodes                       # B&B nodes play the role of 'states'
     else:
         kept_items, cum = [], 0.0
         for it in items:                     # search-space reduction: only best-ratio prefix
@@ -96,6 +144,6 @@ def select_infrastructure(facs, budget, horizon_days, cfg, st):
     value = sum(facility_value(f) for f in chosen)
     comp = lambda a: sum(getattr(f, a) for f in chosen)
     return dict(chosen=chosen, value=value, cost=sum(f.cost for f in chosen), ub=ub,
-                gap=(ub - value) / ub if ub else 0.0, candidates=N, kept=kept, cells=cells,
+                gap=(ub - value) / ub if ub else 0.0, candidates=N, kept=kept, cells=cells, bb_nodes=bb_nodes, bb_exact=bb_exact,
                 econ=comp("v_econ"), sci=comp("v_sci"), terr=comp("v_terr"),
                 pop=comp("v_pop"), res=comp("v_res"))

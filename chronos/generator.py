@@ -139,7 +139,7 @@ def generate(n, m, nmiss, seed=1, ncraft=None, nevents=None, horizon=720.0):
     crafts = []
     for i in range(nc):
         crafts.append(Craft(id=i, loc=rng.randrange(n), cap=rng.uniform(200, 2000),
-                            fuel_cap=rng.uniform(600, 3000), speed=rng.uniform(.8, 1.5),
+                            fuel_cap=rng.uniform(150, 3000), speed=rng.uniform(.8, 1.5),
                             avail=rng.uniform(0, 24), rel=rng.uniform(.92, .999),
                             opcost=rng.uniform(.05, .3), alive=True,
                             caps=frozenset(c for c in CAPS if rng.random() < .35)))
