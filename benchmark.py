@@ -3,11 +3,12 @@
     python benchmark.py                 # everything up to Medium (~15 min)
     python benchmark.py --quick         # fewer seeds / smaller instances (~4 min)
     python benchmark.py --large         # also the Large dataset
-    python benchmark.py --only worst    # one experiment: scal route knap flow hybrid prune events worst
+    python benchmark.py --only worst    # one experiment: scal route alt engine knap flow hybrid prune events worst
 
 Every experiment prints a Markdown table and writes results/<name>.csv (+ PNG plots if matplotlib exists)."""
 import argparse
 import csv
+import json
 import os
 import random
 import statistics as st_
@@ -26,15 +27,23 @@ from chronos.stats import Stats
 
 OUT = "results"
 QUICK = False
+SCALE = 1.0
+RUN_FILES = []
+
+
+def B(seconds):
+    return seconds * SCALE
 
 
 def table(title, header, rows):
     os.makedirs(OUT, exist_ok=True)
     name = "".join(ch if ch.isalnum() else "_" for ch in title.lower()).strip("_")
-    with open(f"{OUT}/{name}.csv", "w", newline="") as f:
+    csv_path = f"{OUT}/{name}.csv"
+    with open(csv_path, "w", newline="") as f:
         w = csv.writer(f)
         w.writerow(header)
         w.writerows(rows)
+    RUN_FILES.append(os.path.basename(csv_path))
     print(f"\n### {title}\n")
     print("| " + " | ".join(header) + " |")
     print("|" + "---|" * len(header))
@@ -59,7 +68,7 @@ def exp_scalability(sizes, budget):
     for name in sizes:
         n, m, nm = SIZES[name]
         gal = generate(n, m, nm, seed=1)
-        rep = Engine(gal, Config(), budget=budget[name], seed=1).run()
+        rep = Engine(gal, Config(), budget=B(budget[name]), seed=1).run()
         pk = peak_memory_mb()
         rows.append((name, n, m, nm, rep["total_time"], rep["score"], rep["survival"] * 100, rep["completed"],
                      rep["failed"], rep["states"], rep["naive_states"], rep["reduction_pct"],
@@ -89,6 +98,46 @@ def exp_routing(name, queries=100):
     rows.append(("Pareto (eps-bounded)", st.nodes / 30, 1000 * (time.perf_counter() - t0) / 30,
                  f"{k/30:.1f} routes/query", "-"))
     return table(f"Routing {name}", ["algorithm", "avg_nodes_expanded", "avg_ms", "avg_cost", "optimal"], rows)
+
+
+# ------------------------------------------------------------------ ALT landmarks
+def exp_alt(n=10000, queries=60):
+    gal = generate(n, n * 10, 10, seed=1)
+    g = gal.graph
+    rng = random.Random(0)
+    pairs = [(rng.randrange(n), rng.randrange(n)) for _ in range(queries)]
+    w = PROFILES["cargo"]
+    rows, ref = [], None
+    runs = [("Dijkstra", dijkstra, 0.0), ("Bidirectional Dijkstra", bidirectional, 0.0), ("A* (Euclidean)", astar, 0.0)]
+    _, t_pre = ms(lambda: g.build_alt(w, 8))
+    g_alt = g.alt.pop(w)
+    for algo, fn, pre in runs:
+        stt, t0 = Stats(), time.perf_counter()
+        costs = [fn(g, s, t, w, stt).cost for s, t in pairs]
+        ref = ref or costs
+        rows.append((algo, stt.nodes / queries, 1000 * (time.perf_counter() - t0) / queries, pre,
+                     "yes" if all(abs(a - b) < 1e-6 for a, b in zip(costs, ref)) else "NO"))
+    g.alt[w] = g_alt
+    stt, t0 = Stats(), time.perf_counter()
+    costs = [astar(g, s, t, w, stt).cost for s, t in pairs]
+    rows.append(("A* + ALT", stt.nodes / queries, 1000 * (time.perf_counter() - t0) / queries, t_pre,
+                 "yes" if all(abs(a - b) < 1e-6 for a, b in zip(costs, ref)) else "NO"))
+    return table("ALT landmarks", ["algorithm", "avg_nodes_expanded", "avg_ms", "preprocessing_ms", "optimal"], rows)
+
+
+# ------------------------------------------------- routing inside the full engine
+def exp_engine_routing(name="large"):
+    n, m, nm = SIZES[name]
+    rows = []
+    for lab, kw in (("A* + ALT (default)", dict(route="astar", alt=True)), ("A* (Euclidean)", dict(route="astar", alt=False)),
+                    ("Bidirectional Dijkstra", dict(route="bidir", alt=False)),
+                    ("Dijkstra", dict(route="dijkstra", alt=False))):
+        gal = generate(n, m, nm, seed=1)
+        rep = Engine(gal, Config(sa=False, ga=False, repair=False, **kw), budget=B(1000), seed=1).run()
+        rows.append((lab, rep["phase_time"]["schedule"], rep["phase_time"].get("alt_preprocessing", 0.0),
+                     rep["total_time"], rep["nodes"], rep["completed"], rep["score"]))
+    return table(f"Engine routing {name}", ["algorithm", "schedule_s", "alt_preprocessing_s", "total_s", "nodes",
+                                            "completed", "score"], rows)
 
 
 # ------------------------------------------------------------------- knapsack
@@ -138,17 +187,16 @@ def exp_hybrid(name, ncraft, seeds, budget):
         planned, expected, qual, times, states = [], [], [], [], []
         for sd in seeds:
             gal = generate(n, m, nm, seed=sd, ncraft=ncraft)
-            rep = Engine(gal, Config(**kw), budget=budget, seed=sd).run()
+            rep = Engine(gal, Config(**kw), budget=B(budget), seed=sd).run()
             planned.append(rep["v_final"]); expected.append(rep["expected_value"])
             qual.append(rep["score_quality"]); times.append(rep["total_time"]); states.append(rep["states"])
             if sd == seeds[0]:
                 for algo in ("ga", "sa"):
                     for (t, it, v) in rep["traces"][algo]:
                         traces.append((name, label, algo, t, it, v))
-        # memory: separate single run under tracemalloc (it slows execution, so not mixed with timing)
         gal = generate(n, m, nm, seed=seeds[0], ncraft=ncraft)
         tracemalloc.start()
-        Engine(gal, Config(**kw), budget=budget, seed=seeds[0]).run()
+        Engine(gal, Config(**kw), budget=B(budget), seed=seeds[0]).run()
         peak = tracemalloc.get_traced_memory()[1] / 1e6
         tracemalloc.stop()
         rows.append((label, mean_std(planned), mean_std(expected), mean_std(qual), st_.mean(times),
@@ -156,10 +204,12 @@ def exp_hybrid(name, ncraft, seeds, budget):
     table(f"Hybrid ablation {name} {ncraft} crafts {len(seeds)} seeds",
           ["variant", "planned_value", "expected_value", "quality_score(no time penalty)", "time_s", "states",
            "peak_MB(tracemalloc)"], rows)
-    with open(f"{OUT}/convergence_{name}.csv", "w", newline="") as f:
+    convergence_path = f"{OUT}/convergence_{name}.csv"
+    with open(convergence_path, "w", newline="") as f:
         w = csv.writer(f)
         w.writerow(["instance", "variant", "algo", "time_s", "iteration", "value"])
         w.writerows(traces)
+    RUN_FILES.append(os.path.basename(convergence_path))
     return traces
 
 
@@ -189,7 +239,7 @@ def exp_pruning(name="medium"):
     n2, m2, nm2 = SIZES["small" if QUICK else "medium"]
     for lab, kw in (("EDF neighbourhood (ours)", dict(edf=True)), ("all positions", dict(edf=False))):
         gal = generate(n2, m2, nm2, seed=1, ncraft=max(10, nm2 // 4))
-        rep = Engine(gal, Config(sa=False, ga=False, **kw), budget=60, seed=1).run()
+        rep = Engine(gal, Config(sa=False, ga=False, **kw), budget=B(60), seed=1).run()
         rows.append((lab, rep["candidates"], rep["v_final"], rep["expected_value"], rep["total_time"],
                      rep["avg_replan_ms"]))
     table("Insertion position pruning", ["positions", "candidates_evaluated", "planned_value", "expected_value",
@@ -198,7 +248,7 @@ def exp_pruning(name="medium"):
     rows = []
     for K in (1, 3, 6, 12):
         gal = generate(n2, m2, nm2, seed=1, ncraft=max(10, nm2 // 4))
-        rep = Engine(gal, Config(sa=False, ga=False, K=K), budget=60, seed=1).run()
+        rep = Engine(gal, Config(sa=False, ga=False, K=K), budget=B(60), seed=1).run()
         rows.append((K, rep["candidates"], rep["v_final"], rep["total_time"]))
     table("Candidate crafts per mission K", ["K", "candidates_evaluated", "planned_value", "time_s"], rows)
 
@@ -207,7 +257,7 @@ def exp_pruning(name="medium"):
 def exp_events(name):
     n, m, nm = SIZES[name]
     gal = generate(n, m, nm, seed=1, nevents=max(120, nm // 2))
-    rep = Engine(gal, Config(sa=False, ga=False), budget=60, seed=1).run()
+    rep = Engine(gal, Config(sa=False, ga=False), budget=B(60), seed=1).run()
     rows = [(k, v["count"], v["avg_ms"], v["max_ms"], v["avg_affected"]) for k, v in rep["event_table"].items()]
     return table(f"Events by type {name}", ["event_type", "count", "avg_replan_ms", "max_ms", "avg_affected_objects"], rows)
 
@@ -231,7 +281,7 @@ def grid_maze(k):
             for dx, dy in ((1, 0), (0, 1)):
                 nx, ny = x + dx, y + dy
                 if nx < k and ny < k:
-                    if dx == 1 and x == wall - 1 and y < k - 1:      # wall: no crossing except at y=k-1
+                    if dx == 1 and x == wall - 1 and y < k - 1:
                         continue
                     link((x, y), (nx, ny))
     return g, ids[(0, 0)], ids[(k - 1, 0)]
@@ -269,7 +319,7 @@ def exp_worst_case():
         w = PROFILES["emergency"]
         s1, s2 = Stats(), Stats()
         ex, t1 = ms(lambda: pareto_routes(g, s, t, w, beam=10 ** 9, slack=1e12, maxpops=3_000_000, st=s1))
-        ours, t2 = ms(lambda: pareto_routes(g, s, t, w, beam=5, slack=1.5, st=s2))
+        ours, t2 = ms(lambda: pareto_routes(g, s, t, w, beam=5, slack=1.5, maxpops=3_000_000, st=s2))
         rows.append((k, 2 ** k, len(ex) - 1, s1.labels, t1, len(ours) - 1, s2.labels, t2))
     table("Worst case Pareto front growth", ["diamonds", "2^k combos", "exact_front_size", "exact_labels",
                                              "exact_ms", "ours_front_size", "ours_labels", "ours_ms"], rows)
@@ -277,8 +327,6 @@ def exp_worst_case():
     rows = []
     rng = random.Random(3)
     for n in (14, 18, 22, 26):
-        # all costs EVEN, budget ODD, value = cost  ->  the LP bound (= budget) can never be reached,
-        # so no node is ever pruned by bound: B&B must enumerate ~2^n subsets (its worst case)
         c = [2 * rng.randint(50, 500) for _ in range(n)]
         budget = sum(c) // 4 * 2 + 1
         items = sorted([(1.0, float(x), float(x), i) for i, x in enumerate(c)], key=lambda x: -x[2])
@@ -302,7 +350,7 @@ def exp_worst_case():
                     m_.o, m_.d = a, b
                 for ev in gal.events:
                     ev.type = "route_blocked"
-            rep = Engine(gal, cfg, budget=60, seed=4).run()
+            rep = Engine(gal, cfg, budget=B(60), seed=4).run()
             rows.append((lab, strat, rep["avg_replan_ms"], rep["total_time"], rep["completed"]))
     table("Worst case re-planning hotspot", ["instance", "strategy", "avg_replan_ms", "total_time_s", "completed"], rows)
 
@@ -310,40 +358,11 @@ def exp_worst_case():
 # ------------------------------------------------------------------------ plots
 def plots():
     try:
-        import matplotlib
-        matplotlib.use("Agg")
-        import matplotlib.pyplot as plt
-    except ImportError:
-        print("\n(matplotlib not installed: plots skipped; pip install matplotlib)")
+        import plots as P
+    except ImportError as e:
+        print("\n(matplotlib not installed: figures skipped; run  pip install matplotlib  then  python plots.py)", e)
         return
-    if os.path.exists(f"{OUT}/scalability.csv"):
-        rd = list(csv.DictReader(open(f"{OUT}/scalability.csv")))
-        xs = [int(r["planets"]) for r in rd]
-        fig, ax = plt.subplots(1, 3, figsize=(14, 4))
-        ax[0].loglog(xs, [float(r["time_s"]) for r in rd], "o-")
-        ax[0].set_xlabel("planets"); ax[0].set_ylabel("time (s)"); ax[0].set_title("Runtime")
-        f = lambda k: [float(r[k].replace(",", "")) for r in rd]
-        ax[1].loglog(xs, f("states"), "o-", label="explored")
-        ax[1].loglog(xs, f("naive_states"), "s--", label="naive estimate")
-        ax[1].legend(); ax[1].set_xlabel("planets"); ax[1].set_title("Search space")
-        pk = [r["peak_MB"] for r in rd]
-        if all(p != "n/a" for p in pk):
-            ax[2].loglog(xs, [float(p) for p in pk], "o-")
-        ax[2].set_xlabel("planets"); ax[2].set_title("Peak memory (MB)")
-        plt.tight_layout(); plt.savefig(f"{OUT}/scalability.png", dpi=130); plt.close()
-    for fn in os.listdir(OUT) if os.path.isdir(OUT) else []:
-        if fn.startswith("convergence_") and fn.endswith(".csv"):
-            rd = list(csv.DictReader(open(f"{OUT}/{fn}")))
-            fig, ax = plt.subplots(1, 2, figsize=(11, 4))
-            for i, algo in enumerate(("sa", "ga")):
-                for lab in sorted({r["variant"] for r in rd if r["algo"] == algo}):
-                    pts = [(float(r["time_s"]), float(r["value"])) for r in rd if r["variant"] == lab and r["algo"] == algo]
-                    if len(pts) > 2:
-                        ax[i].plot(*zip(*pts), label=lab)
-                ax[i].set_title(f"{algo.upper()} convergence"); ax[i].set_xlabel("time in stage (s)")
-                ax[i].set_ylabel("planned schedule value"); ax[i].legend(fontsize=7)
-            plt.tight_layout(); plt.savefig(f"{OUT}/{fn[:-4]}.png", dpi=130); plt.close()
-    print(f"\nplots saved to {OUT}/")
+    P.make_all(OUT, "figures")
 
 
 if __name__ == "__main__":
@@ -353,6 +372,11 @@ if __name__ == "__main__":
     ap.add_argument("--only", default="")
     a = ap.parse_args()
     QUICK = a.quick
+    RUN_FILES.clear()
+    os.makedirs(OUT, exist_ok=True)
+    from chronos.calibrate import speed_factor
+    SCALE = max(1.0, speed_factor())
+    print(f"machine speed factor {SCALE:.2f} (1.0 = reference machine): all time budgets are multiplied by it")
     want = lambda k: not a.only or a.only == k
     sizes = ["tiny", "small"] + ([] if QUICK else ["medium"]) + (["large"] if a.large else [])
     seeds = (1, 2, 3) if QUICK else (1, 2, 3, 4, 5)
@@ -360,6 +384,10 @@ if __name__ == "__main__":
         exp_scalability(sizes, dict(tiny=5, small=10, medium=20, large=60))
     if want("route"):
         exp_routing("small" if QUICK else "medium")
+    if a.only == "engine":
+        exp_engine_routing("small" if QUICK else "large")
+    if want("alt"):
+        exp_alt(3000 if QUICK else 10000)
     if want("knap"):
         exp_knapsack((100, 1000) if QUICK else (30, 100, 1000, 10000))
     if want("flow"):
@@ -374,4 +402,7 @@ if __name__ == "__main__":
         exp_events("small" if QUICK else "medium")
     if want("worst"):
         exp_worst_case()
+    with open(os.path.join(OUT, "_benchmark_run.json"), "w", encoding="utf-8") as fh:
+        json.dump({"files": sorted(set(RUN_FILES))}, fh, indent=2)
+    print(f"\nPlot input manifest: {len(set(RUN_FILES))} CSV files from this benchmark run")
     plots()

@@ -1,0 +1,5 @@
+algorithm,avg_nodes_expanded,avg_ms,preprocessing_ms,optimal
+Dijkstra,4678.0,122.07064499962144,0.0,yes
+Bidirectional Dijkstra,999.8166666666667,28.27133333388095,0.0,yes
+A* (Euclidean),1293.6,34.74530166713521,0.0,yes
+A* + ALT,515.9666666666667,20.631388334246974,2459.7131999908015,yes

@@ -1,0 +1,21 @@
+{
+  "files": [
+    "alt_landmarks.csv",
+    "candidate_crafts_per_mission_k.csv",
+    "convergence_medium.csv",
+    "convergence_small.csv",
+    "events_by_type_medium.csv",
+    "flow_pruning_medium.csv",
+    "hybrid_ablation_medium_120_crafts_3_seeds.csv",
+    "hybrid_ablation_small_8_crafts_5_seeds.csv",
+    "insertion_position_pruning.csv",
+    "knapsack_pruning.csv",
+    "pareto_pruning_medium.csv",
+    "routing_medium.csv",
+    "scalability.csv",
+    "worst_case_a_star_on_a_maze.csv",
+    "worst_case_branch_and_bound_subset_sum.csv",
+    "worst_case_pareto_front_growth.csv",
+    "worst_case_re_planning_hotspot.csv"
+  ]
+}

@@ -102,28 +102,56 @@ def build_edges(g, n, m, S, rng):
             link(u, v, True)
 
 
+
 def make_mission(mid, g, planets, rng, now=0.0, prio=None):
     n = len(planets)
+    if n == 0:
+        raise ValueError("Cannot create a mission without planets")
+
     o = rng.randrange(n)
     d = o
+
+    # Random walk to select a destination.
     for _ in range(5):
         u = o
-        for _ in range(rng.randint(3, 40)):          # local trade: random walk target
+        for _ in range(rng.randint(3, 40)):
             nb = list(g.adj[u])
+
+            # An isolated planet has no neighbours.
+            if not nb:
+                break
+
             u = rng.choice(nb)
+
         d = u
         if d != o:
             break
-    if d == o:
+
+    # If the random walk did not find another planet,
+    # choose a different one when possible.
+    if d == o and n > 1:
         d = (o + 1) % n
+
     est = math.hypot(g.xs[o] - g.xs[d], g.ys[o] - g.ys[d]) * TPD
     pr = prio or rng.randint(1, 10)
     imp = rng.randint(1, 10)
-    return Mission(id=mid, o=o, d=d, res=rng.randrange(NR), amount=rng.uniform(50, 1500),
-                   deadline=now + est * rng.uniform(1.3, 3.5) + rng.uniform(24, 300),
-                   release=now if now else (rng.uniform(0, 200) if rng.random() < .3 else 0.0),
-                   priority=pr, importance=imp, need=(rng.choice(CAPS) if rng.random() < .15 else None),
-                   kind="order", val=pr * imp, status="planned")
+
+    return Mission(
+        id=mid,
+        o=o,
+        d=d,
+        res=rng.randrange(NR),
+        amount=rng.uniform(50, 1500),
+        deadline=now + est * rng.uniform(1.3, 3.5) + rng.uniform(24, 300),
+        release=now if now else (rng.uniform(0, 200) if rng.random() < .3 else 0.0),
+        priority=pr,
+        importance=imp,
+        need=(rng.choice(CAPS) if rng.random() < .15 else None),
+        kind="order",
+        val=pr * imp,
+        status="planned"
+    )
+
 
 
 def generate(n, m, nmiss, seed=1, ncraft=None, nevents=None, horizon=720.0):

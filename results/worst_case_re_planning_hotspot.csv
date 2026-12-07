@@ -1,5 +1,5 @@
 instance,strategy,avg_replan_ms,total_time_s,completed
-uniform missions,incremental,3.7489475071197376,3.458369500003755,974
-uniform missions,full re-plan,90.19476750399917,6.9845653999364,949
-HOTSPOT: all missions on one route,incremental,40.193647498381324,2.5927490000613034,727
-HOTSPOT: all missions on one route,full re-plan,57.23197750048712,3.279413300100714,603
+uniform missions,incremental,3.791894987807609,3.043531500035897,974
+uniform missions,full re-plan,91.87915249494836,7.198214499978349,925
+HOTSPOT: all missions on one route,incremental,41.62908252037596,2.672853700001724,727
+HOTSPOT: all missions on one route,full re-plan,58.07185499870684,3.33457940001972,603
