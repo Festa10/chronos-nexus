@@ -32,12 +32,9 @@ The project also includes a comprehensive experimental framework with automated 
 - **Benchmarking:** scalability, convergence, pruning, ablation, and worst-case experiments.
 - **Visualization:** automated generation of benchmark figures.
 
----
-
-## Project Structure
-
-```text
 chronos-nexus/
+│
+├── README.md
 │
 ├── chronos/
 │   ├── calibrate.py
@@ -99,9 +96,6 @@ chronos-nexus/
 ├── benchmark.py
 ├── main.py
 └── plots.py
-```
-
----
 
 ## Requirements and Execution
 
