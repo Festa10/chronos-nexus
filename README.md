@@ -2,7 +2,7 @@
 ### Autonomous Interstellar Civilization Optimizer
 
 **Author:** Festa Berisha  
-**Project:** Algorithm Design  
+**Project:** Chronos Nexus
 **Language:** Python 3.14.10
 
 ---
